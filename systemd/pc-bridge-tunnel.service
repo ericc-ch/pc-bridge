@@ -1,11 +1,11 @@
 [Unit]
 Description=PC Bridge Cloudflare Tunnel
-After=network-online.target pc-bridge.service
+After=pc-bridge.service
 
 [Service]
 Type=simple
 EnvironmentFile=%h/.config/pc-bridge/tunnel.env
-ExecStart=/run/current-system/sw/bin/cloudflared tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+ExecStart=/run/current-system/sw/bin/cloudflared tunnel --no-autoupdate run
 Restart=always
 RestartSec=5
 

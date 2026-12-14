@@ -1,8 +1,10 @@
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as HashMap from "effect/HashMap";
 import * as Layer from "effect/Layer";
@@ -11,6 +13,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -23,6 +26,7 @@ import {
   type JobId,
   JobNotFound,
   type JobSnapshot,
+  type JobSummary,
 } from "./schema.ts";
 
 const textEncoder = new TextEncoder();
@@ -51,10 +55,12 @@ interface TrackedJob {
   readonly cwd: string;
   readonly logPath: string;
   readonly startedAt: number;
+  readonly jobScope: Scope.Closeable;
   readonly handle: ChildProcessSpawner.ChildProcessHandle;
+  readonly stdinQueue: Option.Option<Queue.Queue<Uint8Array, Cause.Done>>;
   readonly outputRef: Ref.Ref<OutputBuffer>;
   readonly stateRef: Ref.Ref<Termination>;
-  readonly done: Deferred.Deferred<void>;
+  readonly exited: Deferred.Deferred<void>;
 }
 
 const emptyOutputBuffer: OutputBuffer = {
@@ -141,17 +147,15 @@ export class JobManager extends Context.Service<JobManager>()(
       const daemonScope = yield* Scope.Scope;
 
       const bootedAt = yield* Clock.currentTimeMillis;
-      yield* fs.makeDirectory(config.logDir, { recursive: true });
+      yield* fs.makeDirectory(config.logDir, { recursive: true, mode: 0o700 });
 
       const jobsRef = yield* Ref.make(HashMap.empty<JobId, TrackedJob>());
       const seqRef = yield* Ref.make(0);
 
-      const snapshotOf = Effect.fn("JobManager.snapshotOf")(function* (
+      const summaryOf = Effect.fn("JobManager.summaryOf")(function* (
         job: TrackedJob,
-        maxBytes?: number,
       ) {
-        const [outputBuffer, state, now] = yield* Effect.all([
-          Ref.get(job.outputRef),
+        const [state, now] = yield* Effect.all([
           Ref.get(job.stateRef),
           Clock.currentTimeMillis,
         ]);
@@ -173,24 +177,57 @@ export class JobManager extends Context.Service<JobManager>()(
           ...(state.status === "exited" && state.signal !== null
             ? { signal: state.signal }
             : {}),
+          logPath: job.logPath,
+          startedAt: job.startedAt,
+          durationMs,
+        } satisfies JobSummary;
+      });
+
+      const snapshotOf = Effect.fn("JobManager.snapshotOf")(function* (
+        job: TrackedJob,
+        maxBytes?: number,
+      ) {
+        const [summary, outputBuffer] = yield* Effect.all([
+          summaryOf(job),
+          Ref.get(job.outputRef),
+        ]);
+
+        return {
+          ...summary,
           output: decodeBuffer(outputBuffer, maxBytes),
           truncated:
             outputBuffer.truncated ||
             (maxBytes !== undefined && outputBuffer.bufferedBytes > maxBytes),
-          logPath: job.logPath,
-          startedAt: job.startedAt,
-          durationMs,
         } satisfies JobSnapshot;
+      });
+
+      const pruneOldJobs = Effect.fn("JobManager.pruneOldJobs")(function* () {
+        const jobs = yield* Ref.get(jobsRef);
+        if (HashMap.size(jobs) <= config.maxJobs) return;
+
+        const entries = Array.from(HashMap.values(jobs)).toSorted(
+          (a, b) => a.startedAt - b.startedAt,
+        );
+        let toRemove = entries.length - config.maxJobs;
+
+        for (const job of entries) {
+          if (toRemove <= 0) break;
+          const state = yield* Ref.get(job.stateRef);
+          if (state.status !== "exited") continue;
+          yield* Ref.update(jobsRef, HashMap.remove(job.jobId));
+          yield* fs.remove(job.logPath).pipe(Effect.ignore);
+          toRemove -= 1;
+        }
       });
 
       const exec = Effect.fn("JobManager.exec")(function* (input: ExecRequest) {
         const startedAt = yield* Clock.currentTimeMillis;
         const seq = yield* Ref.updateAndGet(seqRef, (n) => n + 1);
         const jobId = `job-${startedAt.toString(36)}-${seq}` as JobId;
-        const cwd = path.resolve(input.cwd ?? process.cwd());
+        const cwd = path.resolve(config.defaultCwd, input.cwd ?? ".");
         const logPath = path.join(config.logDir, `${jobId}.log`);
 
-        const cwdExists = yield* fs.exists(cwd).pipe(
+        const cwdInfo = yield* fs.stat(cwd).pipe(
           Effect.mapError(
             (cause) =>
               new InvalidRequest({
@@ -198,21 +235,33 @@ export class JobManager extends Context.Service<JobManager>()(
               }),
           ),
         );
-        if (!cwdExists) {
+        if (cwdInfo.type !== "Directory") {
           return yield* new InvalidRequest({
-            message: `Working directory does not exist: ${cwd}`,
+            message: `Working directory is not a directory: ${cwd}`,
           });
         }
 
+        const jobScope = yield* Scope.fork(daemonScope);
+
+        const stdinQueue: Option.Option<Queue.Queue<Uint8Array, Cause.Done>> =
+          input.interactive === true
+            ? Option.some(yield* Queue.unbounded<Uint8Array, Cause.Done>())
+            : Option.none();
+
         const command = ChildProcess.make("bash", ["-lc", input.command], {
           cwd,
-          stdin: "pipe",
+          stdin: Option.isSome(stdinQueue)
+            ? {
+                stream: Stream.fromQueue(stdinQueue.value),
+                endOnDone: true,
+              }
+            : "ignore",
           stdout: "pipe",
           stderr: "pipe",
         });
 
         const handle = yield* spawner.spawn(command).pipe(
-          Scope.provide(daemonScope),
+          Scope.provide(jobScope),
           Effect.mapError(
             (cause) =>
               new ExecutionFailed({
@@ -223,7 +272,7 @@ export class JobManager extends Context.Service<JobManager>()(
 
         const outputRef = yield* Ref.make(emptyOutputBuffer);
         const stateRef = yield* Ref.make<Termination>({ status: "running" });
-        const done = yield* Deferred.make<void>();
+        const exited = yield* Deferred.make<void>();
 
         const job: TrackedJob = {
           jobId,
@@ -232,21 +281,54 @@ export class JobManager extends Context.Service<JobManager>()(
           cwd,
           logPath,
           startedAt,
+          jobScope,
           handle,
+          stdinQueue,
           outputRef,
           stateRef,
-          done,
+          exited,
         };
 
         yield* Ref.update(jobsRef, HashMap.set(jobId, job));
 
+        const logFile = yield* fs
+          .open(logPath, { flag: "w", mode: 0o600 })
+          .pipe(
+            Scope.provide(jobScope),
+            Effect.map(Option.some),
+            Effect.catch(() => Effect.succeed(Option.none())),
+          );
+
+        let logBytesWritten = 0;
+        let logFailed = false;
+
         const drainOutput = handle.all.pipe(
-          Stream.tap((chunk) =>
-            Ref.update(outputRef, (buf) =>
-              appendChunk(buf, chunk, config.maxOutputBytes),
-            ),
+          Stream.runForEach((chunk) =>
+            Effect.gen(function* () {
+              yield* Ref.update(outputRef, (buf) =>
+                appendChunk(buf, chunk, config.maxOutputBytes),
+              );
+              if (
+                !logFailed &&
+                Option.isSome(logFile) &&
+                logBytesWritten < config.maxLogBytes
+              ) {
+                const remaining = config.maxLogBytes - logBytesWritten;
+                const slice =
+                  chunk.byteLength > remaining
+                    ? chunk.subarray(0, remaining)
+                    : chunk;
+                logBytesWritten += slice.byteLength;
+                yield* logFile.value.writeAll(slice).pipe(
+                  Effect.catch(() =>
+                    Effect.sync(() => {
+                      logFailed = true;
+                    }),
+                  ),
+                );
+              }
+            }),
           ),
-          Stream.run(fs.sink(logPath)),
           Effect.ignore,
         );
 
@@ -267,22 +349,27 @@ export class JobManager extends Context.Service<JobManager>()(
             signal,
             endedAt,
           });
-        });
+          if (Option.isSome(stdinQueue)) {
+            yield* Queue.end(stdinQueue.value).pipe(Effect.ignore);
+          }
+        }).pipe(Effect.ensuring(Deferred.succeed(exited, undefined)));
 
         yield* Effect.all([drainOutput, watchExit], {
           concurrency: "unbounded",
         }).pipe(
-          Effect.ensuring(Deferred.succeed(done, undefined)),
+          Effect.ensuring(Scope.close(jobScope, Exit.void)),
+          Effect.ensuring(pruneOldJobs()),
           Effect.forkIn(daemonScope),
         );
 
-        const waitMs =
+        const requestedWait =
           input.background === true
             ? 0
             : (input.waitMs ?? config.defaultWaitMs);
+        const waitMs = Math.min(requestedWait, config.maxWaitMs);
 
         if (waitMs > 0) {
-          yield* Deferred.await(done).pipe(
+          yield* Deferred.await(exited).pipe(
             Effect.timeoutOption(Duration.millis(waitMs)),
           );
         }
@@ -311,40 +398,37 @@ export class JobManager extends Context.Service<JobManager>()(
           case "tail":
             return yield* snapshotOf(job, request.maxBytes);
           case "stdin": {
+            if (Option.isNone(job.stdinQueue)) {
+              return yield* new InvalidRequest({
+                message: `Job ${jobId} was not started with interactive: true`,
+              });
+            }
             const state = yield* Ref.get(job.stateRef);
             if (state.status === "exited") {
               return yield* new InvalidRequest({
                 message: `Job ${jobId} has already exited`,
               });
             }
-            yield* Stream.make(textEncoder.encode(request.input)).pipe(
-              Stream.run(job.handle.stdin),
-              Effect.mapError(
-                (cause) =>
-                  new ExecutionFailed({
-                    message: `Failed writing to stdin: ${cause.message}`,
-                  }),
-              ),
+            yield* Queue.offer(
+              job.stdinQueue.value,
+              textEncoder.encode(request.input),
             );
             return yield* snapshotOf(job);
           }
-          case "kill": {
-            const state = yield* Ref.get(job.stateRef);
-            if (state.status === "running") {
-              yield* job.handle
-                .kill({ killSignal: request.signal ?? "SIGTERM" })
-                .pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new ExecutionFailed({
-                        message: `Failed killing job ${jobId}: ${cause.message}`,
-                      }),
-                  ),
-                );
-              yield* Deferred.await(job.done).pipe(
-                Effect.timeoutOption(Duration.millis(2_000)),
-              );
+          case "eof": {
+            if (Option.isSome(job.stdinQueue)) {
+              yield* Queue.end(job.stdinQueue.value).pipe(Effect.ignore);
             }
+            return yield* snapshotOf(job);
+          }
+          case "kill": {
+            yield* job.handle
+              .kill({ killSignal: request.signal ?? "SIGTERM" })
+              .pipe(Effect.ignore);
+            yield* Scope.close(job.jobScope, Exit.void).pipe(Effect.ignore);
+            yield* Deferred.await(job.exited).pipe(
+              Effect.timeoutOption(Duration.millis(2_000)),
+            );
             return yield* snapshotOf(job);
           }
           default: {
@@ -356,11 +440,11 @@ export class JobManager extends Context.Service<JobManager>()(
 
       const list = Effect.fn("JobManager.list")(function* () {
         const jobs = yield* Ref.get(jobsRef);
-        const snapshots = yield* Effect.forEach(
+        const summaries = yield* Effect.forEach(
           Array.from(HashMap.values(jobs)),
-          (job) => snapshotOf(job),
+          (job) => summaryOf(job),
         );
-        return snapshots.toSorted((a, b) => b.startedAt - a.startedAt);
+        return summaries.toSorted((a, b) => b.startedAt - a.startedAt);
       });
 
       const health = Effect.fn("JobManager.health")(function* () {

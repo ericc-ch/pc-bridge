@@ -3,11 +3,11 @@ import * as Alchemy from "alchemy";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as Output from "alchemy/Output";
 import { Stack } from "alchemy/Stack";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 
 const ZONE = "ericc.ch";
 const DAEMON_ORIGIN = "http://127.0.0.1:4891";
-const OWNER_EMAIL = "erickchristian48@gmail.com";
 const EXECUTOR_OAUTH_CALLBACK = "https://executor.sh/api/oauth/callback";
 
 export default Alchemy.Stack(
@@ -18,6 +18,10 @@ export default Alchemy.Stack(
   },
   Effect.gen(function* () {
     const stack = yield* Stack;
+    const ownerEmail = yield* Config.String("PC_BRIDGE_OWNER_EMAIL");
+    const enableDcr = yield* Config.Boolean("PC_BRIDGE_ENABLE_DCR").pipe(
+      Config.withDefault(true),
+    );
     const zone = yield* Cloudflare.Zone.Zone("Zone", { name: ZONE }).pipe(
       adopt(true),
     );
@@ -50,7 +54,7 @@ export default Alchemy.Stack(
     const allowOwner = yield* Cloudflare.Access.Policy("AllowOwner", {
       name: `pc-bridge-${stack.stage}-allow-owner`,
       decision: "allow",
-      include: [{ email: OWNER_EMAIL }],
+      include: [{ email: ownerEmail }],
     });
 
     const application = yield* Cloudflare.Access.Application("App", {
@@ -60,11 +64,11 @@ export default Alchemy.Stack(
       oauthConfiguration: {
         enabled: true,
         grant: {
-          sessionDuration: "720h",
-          accessTokenLifetime: "1h",
+          sessionDuration: "168h",
+          accessTokenLifetime: "15m",
         },
         dynamicClientRegistration: {
-          enabled: true,
+          enabled: enableDcr,
           allowedUris: [EXECUTOR_OAUTH_CALLBACK],
         },
       },
@@ -77,7 +81,6 @@ export default Alchemy.Stack(
       tunnelToken: tunnel.token,
       accessApplicationId: application.applicationId,
       accessAud: application.aud,
-      ownerEmail: OWNER_EMAIL,
     };
   }),
 );

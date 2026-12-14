@@ -1,6 +1,5 @@
 [Unit]
 Description=PC Bridge local Effect daemon
-After=network-online.target
 
 [Service]
 Type=simple

@@ -34,7 +34,6 @@ export class AccessAuth extends HttpApiMiddleware.Service<AccessAuth>()(
       const config = yield* DaemonConfig;
       const jwks = yield* Jwks.Jwks;
       const signature = yield* Signature.Signature;
-      const expectedEmail = config.cfAccessEmail.toLowerCase();
 
       return {
         cfAccessJwt: (httpEffect, { credential }) =>
@@ -50,15 +49,22 @@ export class AccessAuth extends HttpApiMiddleware.Service<AccessAuth>()(
                 algorithms: ["RS256"],
                 issuer: config.cfAccessIssuer,
                 audience: config.cfAccessAud,
+                clockTolerance: "30 seconds",
                 requiredClaims: ["exp"],
               },
             ).pipe(
               Effect.provideService(Jwks.Jwks, jwks),
               Effect.provideService(Signature.Signature, signature),
+              Effect.tapError((cause) =>
+                Effect.logWarning("CF Access JWT verification failed", {
+                  error: String(cause),
+                }),
+              ),
               Effect.mapError(() => new HttpApiError.Unauthorized()),
             );
 
-            if (verified.claims.email.toLowerCase() !== expectedEmail) {
+            if (verified.claims.email.toLowerCase() !== config.cfAccessEmail) {
+              yield* Effect.logWarning("CF Access JWT email mismatch");
               return yield* new HttpApiError.Unauthorized();
             }
 

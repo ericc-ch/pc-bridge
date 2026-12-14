@@ -15,9 +15,11 @@ import {
   string,
 } from "apps";
 import type { Infer, MutationContext, QueryContext } from "apps";
-import { approveShellExec } from "./approval.js";
+import { approveJobAction, approveShellExec } from "./approval.js";
 
 const PC_BRIDGE_URL = "https://pc.ericc.ch";
+const VALID_ACTIONS = new Set(["status", "tail", "stdin", "eof", "kill"]);
+const VALID_SIGNALS = new Set(["SIGTERM", "SIGKILL", "SIGINT"]);
 
 const healthSchema = object({
   ok: literal(true),
@@ -54,6 +56,19 @@ const requirements = {
 type QCtx = QueryContext<typeof requirements>;
 type MCtx = MutationContext<typeof requirements>;
 
+const jobSummarySchema = object({
+  jobId: string(),
+  pid: number(),
+  command: string(),
+  cwd: string(),
+  status: string(),
+  exitCode: number().optional(),
+  signal: string().optional(),
+  logPath: string(),
+  startedAt: number(),
+  durationMs: number(),
+});
+
 const jobSnapshotSchema = object({
   jobId: string(),
   pid: number(),
@@ -70,7 +85,7 @@ const jobSnapshotSchema = object({
 });
 
 const jobListSchema = object({
-  jobs: array(jobSnapshotSchema),
+  jobs: array(jobSummarySchema),
 });
 
 const daemonMediaSchema = object({
@@ -107,7 +122,7 @@ function jsonHeaders(ctx: QCtx | MCtx): Record<string, string> {
 const execTool = mutation(
   {
     description:
-      "Run a bash command on the PC. Waits up to waitMs (default 15000) and automatically detaches into a tracked background job if still running, or detaches immediately when background is true.",
+      "Run a bash command on the PC. Waits up to waitMs (default 15000, max 60000) and automatically detaches into a tracked background job if still running, or detaches immediately when background is true.",
     input: object({
       command: string({
         minLength: 1,
@@ -115,14 +130,18 @@ const execTool = mutation(
       }),
       cwd: string({
         minLength: 1,
-        description: "Optional working directory on the PC.",
+        description: "Optional working directory on the PC (defaults to $HOME).",
       }).optional(),
       waitMs: number({
         description:
-          "Milliseconds to wait before detaching into a background job. Use 0 with background: true for immediate async execution.",
+          "Milliseconds to wait before detaching (clamped to 60000). Use 0 with background: true for immediate async execution.",
       }).optional(),
       background: boolean({
         description: "If true, return immediately with a running jobId.",
+      }).optional(),
+      interactive: boolean({
+        description:
+          "If true, keep stdin open for shell.job stdin/eof actions. Defaults to false (stdin ignored).",
       }).optional(),
     }),
     output: jobSnapshotSchema,
@@ -141,33 +160,53 @@ const execTool = mutation(
 const jobTool = mutation(
   {
     description:
-      "Inspect, tail output from, send stdin to, or kill a running or completed shell job.",
+      "Inspect, tail output from, send stdin/eof to, or kill a running or completed shell job.",
     input: object({
       jobId: string({ minLength: 1, description: "Job ID returned by shell.exec." }),
       action: string({
-        description: 'One of "status", "tail", "stdin", or "kill".',
+        description: 'One of "status", "tail", "stdin", "eof", or "kill".',
       }),
       maxBytes: number({
         description: 'Maximum trailing bytes to return for action "tail".',
       }).optional(),
       input: string({
-        description: 'Text to write to stdin for action "stdin".',
+        description: 'Text to write to stdin for action "stdin" (requires interactive: true).',
       }).optional(),
       signal: string({
         description: 'Signal for action "kill": "SIGTERM", "SIGKILL", or "SIGINT".',
       }).optional(),
     }),
     output: jobSnapshotSchema,
+    approval: approveJobAction,
   },
   async (ctx: MCtx, input) => {
+    if (!VALID_ACTIONS.has(input.action)) {
+      throw new Error(
+        `Invalid action "${input.action}". Expected one of: status, tail, stdin, eof, kill.`,
+      );
+    }
+    if (input.signal !== undefined && !VALID_SIGNALS.has(input.signal)) {
+      throw new Error(
+        `Invalid signal "${input.signal}". Expected one of: SIGTERM, SIGKILL, SIGINT.`,
+      );
+    }
+
     const payload =
       input.action === "tail"
-        ? { action: "tail", ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}) }
+        ? {
+            action: "tail",
+            ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+          }
         : input.action === "stdin"
           ? { action: "stdin", input: input.input ?? "" }
-          : input.action === "kill"
-            ? { action: "kill", ...(input.signal !== undefined ? { signal: input.signal } : {}) }
-            : { action: "status" };
+          : input.action === "eof"
+            ? { action: "eof" }
+            : input.action === "kill"
+              ? {
+                  action: "kill",
+                  ...(input.signal !== undefined ? { signal: input.signal } : {}),
+                }
+              : { action: "status" };
 
     const response = await ctx.fetch(
       `${PC_BRIDGE_URL}/jobs/${encodeURIComponent(input.jobId)}`,
@@ -183,7 +222,7 @@ const jobTool = mutation(
 
 const jobsTool = query(
   {
-    description: "List tracked shell jobs on the PC, newest first.",
+    description: "List tracked shell job summaries on the PC, newest first.",
     input: object({}),
     output: jobListSchema,
   },
@@ -199,11 +238,11 @@ const jobsTool = query(
 const readMediaTool = query(
   {
     description:
-      "Read a media file (image, audio, PDF, etc.) from the PC. Images are returned as native MCP image content.",
+      "Read an image or PDF file from the PC (hidden dotfiles and system directories are blocked). Images are returned as native MCP image content.",
     input: object({
       path: string({
         minLength: 1,
-        description: "Absolute or relative file path on the PC.",
+        description: "Absolute or relative path to an image or PDF on the PC.",
       }),
     }),
     output: readMediaOutputSchema,

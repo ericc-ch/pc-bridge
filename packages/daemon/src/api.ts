@@ -87,9 +87,6 @@ const ShellGroupLive = HttpApiBuilder.group(
           return yield* media.read(payload.path);
         }),
       ),
-).pipe(
-  Layer.provide(JobManager.layer),
-  Layer.provide(MediaReader.layer),
 );
 
 export const ApiLive = HttpApiBuilder.layer(PcBridgeApi).pipe(

@@ -26,11 +26,15 @@ const ServerLive = Layer.unwrap(
 const JwksLive = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* DaemonConfig;
-    const issuer = config.cfAccessIssuer.replace(/\/+$/, "");
     return Jwks.layerRemote({
-      url: `${issuer}/cdn-cgi/access/certs`,
+      url: `${config.cfAccessIssuer}/cdn-cgi/access/certs`,
     });
   }),
+).pipe(
+  Layer.provide(FetchHttpClient.layer),
+  Layer.provide(
+    Layer.succeed(FetchHttpClient.RequestInit, { redirect: "manual" }),
+  ),
 );
 
 const AppLive = HttpRouter.serve(ApiLive).pipe(
@@ -38,7 +42,6 @@ const AppLive = HttpRouter.serve(ApiLive).pipe(
   Layer.provide(JwksLive),
   Layer.provide(Signature.layerWebCrypto),
   Layer.provide(SecureRandom.layerWebCrypto),
-  Layer.provide(FetchHttpClient.layer),
   Layer.provide(JobManager.layer),
   Layer.provide(MediaReader.layer),
   Layer.provide(DaemonConfig.layer),

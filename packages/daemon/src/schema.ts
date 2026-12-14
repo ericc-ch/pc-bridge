@@ -16,10 +16,11 @@ export const ExecRequest = Schema.Struct({
     Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0))),
   ),
   background: Schema.optional(Schema.Boolean),
+  interactive: Schema.optional(Schema.Boolean),
 });
 export type ExecRequest = typeof ExecRequest.Type;
 
-export const JobSnapshot = Schema.Struct({
+export const JobSummary = Schema.Struct({
   jobId: JobId,
   pid: Schema.Int,
   command: Schema.String,
@@ -27,11 +28,16 @@ export const JobSnapshot = Schema.Struct({
   status: Schema.Literals(["running", "exited"]),
   exitCode: Schema.optional(Schema.Int),
   signal: Schema.optional(Schema.String),
-  output: Schema.String,
-  truncated: Schema.Boolean,
   logPath: Schema.String,
   startedAt: Schema.Int,
   durationMs: Schema.Int,
+});
+export type JobSummary = typeof JobSummary.Type;
+
+export const JobSnapshot = Schema.Struct({
+  ...JobSummary.fields,
+  output: Schema.String,
+  truncated: Schema.Boolean,
 });
 export type JobSnapshot = typeof JobSnapshot.Type;
 
@@ -50,6 +56,9 @@ export const JobActionRequest = Schema.Union([
     input: Schema.String,
   }),
   Schema.Struct({
+    action: Schema.Literal("eof"),
+  }),
+  Schema.Struct({
     action: Schema.Literal("kill"),
     signal: Schema.optional(KillSignal),
   }),
@@ -57,7 +66,7 @@ export const JobActionRequest = Schema.Union([
 export type JobActionRequest = typeof JobActionRequest.Type;
 
 export const JobListResponse = Schema.Struct({
-  jobs: Schema.Array(JobSnapshot),
+  jobs: Schema.Array(JobSummary),
 });
 export type JobListResponse = typeof JobListResponse.Type;
 
