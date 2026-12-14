@@ -83,6 +83,24 @@ export const ReadMediaResponse = Schema.Struct({
 });
 export type ReadMediaResponse = typeof ReadMediaResponse.Type;
 
+export const MintDownloadRequest = Schema.Struct({
+  path: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
+  ttlSeconds: Schema.optional(
+    Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(5))),
+  ),
+});
+export type MintDownloadRequest = typeof MintDownloadRequest.Type;
+
+export const MintDownloadResponse = Schema.Struct({
+  token: Schema.String,
+  path: Schema.String,
+  filename: Schema.String,
+  mimeType: Schema.String,
+  bytes: Schema.Int,
+  expiresAt: Schema.Int,
+});
+export type MintDownloadResponse = typeof MintDownloadResponse.Type;
+
 export const HealthResponse = Schema.Struct({
   ok: Schema.Literal(true),
   uptimeMs: Schema.Int,
@@ -108,6 +126,16 @@ export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()(
 
 export class MediaTooLarge extends Schema.TaggedError<MediaTooLarge>()(
   "MediaTooLarge",
+  {
+    path: Schema.String,
+    bytes: Schema.Int,
+    maxBytes: Schema.Int,
+  },
+  { httpApiStatus: 413 },
+) {}
+
+export class FileTooLarge extends Schema.TaggedError<FileTooLarge>()(
+  "FileTooLarge",
   {
     path: Schema.String,
     bytes: Schema.Int,

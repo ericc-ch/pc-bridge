@@ -75,12 +75,27 @@ export default Alchemy.Stack(
       policies: [allowOwner],
     });
 
+    const bypassDownloads = yield* Cloudflare.Access.Policy("BypassDownloads", {
+      name: `pc-bridge-${stack.stage}-bypass-downloads`,
+      decision: "bypass",
+      include: ["everyone"],
+    });
+
+    const downloadsApp = yield* Cloudflare.Access.Application("DownloadsApp", {
+      type: "self_hosted",
+      name: `pc-bridge-${stack.stage}-downloads`,
+      domain: `${host}/dl`,
+      appLauncherVisible: false,
+      policies: [bypassDownloads],
+    });
+
     return {
       url: `https://${host}`,
       tunnelId: tunnel.tunnelId,
       tunnelToken: tunnel.token,
       accessApplicationId: application.applicationId,
       accessAud: application.aud,
+      downloadsAccessApplicationId: downloadsApp.applicationId,
     };
   }),
 );

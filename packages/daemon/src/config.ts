@@ -19,6 +19,9 @@ export interface DaemonConfigShape {
   readonly maxLogBytes: number;
   readonly maxJobs: number;
   readonly maxMediaBytes: number;
+  readonly maxDownloadBytes: number;
+  readonly defaultDownloadTtlSeconds: number;
+  readonly maxDownloadTtlSeconds: number;
 }
 
 const rawConfig = Config.all({
@@ -46,6 +49,15 @@ const rawConfig = Config.all({
   maxMediaBytes: Config.Int("PC_BRIDGE_MAX_MEDIA_BYTES").pipe(
     Config.withDefault(10 * 1024 * 1024),
   ),
+  maxDownloadBytes: Config.Int("PC_BRIDGE_MAX_DOWNLOAD_BYTES").pipe(
+    Config.withDefault(100 * 1024 * 1024),
+  ),
+  defaultDownloadTtlSeconds: Config.Int(
+    "PC_BRIDGE_DEFAULT_DOWNLOAD_TTL_SECONDS",
+  ).pipe(Config.withDefault(60)),
+  maxDownloadTtlSeconds: Config.Int(
+    "PC_BRIDGE_MAX_DOWNLOAD_TTL_SECONDS",
+  ).pipe(Config.withDefault(300)),
 });
 
 export class DaemonConfig extends Context.Service<
@@ -80,6 +92,12 @@ export class DaemonConfig extends Context.Service<
         maxLogBytes: cfg.maxLogBytes,
         maxJobs: cfg.maxJobs,
         maxMediaBytes: cfg.maxMediaBytes,
+        maxDownloadBytes: cfg.maxDownloadBytes,
+        defaultDownloadTtlSeconds: Math.min(
+          cfg.defaultDownloadTtlSeconds,
+          cfg.maxDownloadTtlSeconds,
+        ),
+        maxDownloadTtlSeconds: cfg.maxDownloadTtlSeconds,
       } satisfies DaemonConfigShape;
     }),
   );

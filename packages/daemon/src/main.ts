@@ -10,6 +10,7 @@ import * as Jwks from "effect/jose/Jwks";
 import * as Layer from "effect/Layer";
 import { ApiLive } from "./api.ts";
 import { DaemonConfig } from "./config.ts";
+import { DownloadRouteLive, DownloadStore } from "./downloads.ts";
 import { JobManager } from "./jobs.ts";
 import { MediaReader } from "./media.ts";
 
@@ -37,13 +38,16 @@ const JwksLive = Layer.unwrap(
   ),
 );
 
-const AppLive = HttpRouter.serve(ApiLive).pipe(
+const RoutesLive = Layer.merge(ApiLive, DownloadRouteLive);
+
+const AppLive = HttpRouter.serve(RoutesLive).pipe(
   Layer.provide(ServerLive),
   Layer.provide(JwksLive),
   Layer.provide(Signature.layerWebCrypto),
-  Layer.provide(SecureRandom.layerWebCrypto),
   Layer.provide(JobManager.layer),
   Layer.provide(MediaReader.layer),
+  Layer.provide(DownloadStore.layer),
+  Layer.provide(SecureRandom.layerWebCrypto),
   Layer.provide(DaemonConfig.layer),
   Layer.provide(BunServices.layer),
 );

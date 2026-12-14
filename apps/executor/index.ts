@@ -95,6 +95,24 @@ const daemonMediaSchema = object({
   data: string(),
 });
 
+const daemonDownloadSchema = object({
+  token: string(),
+  path: string(),
+  filename: string(),
+  mimeType: string(),
+  bytes: number(),
+  expiresAt: number(),
+});
+
+const mintDownloadOutputSchema = object({
+  url: string(),
+  path: string(),
+  filename: string(),
+  mimeType: string(),
+  bytes: number(),
+  expiresAt: number(),
+});
+
 // https://modelcontextprotocol.io/specification/2025-06-18/server/tools#image-content
 const imageContentSchema = object({
   type: literal("image"),
@@ -277,6 +295,39 @@ const readMediaTool = query(
   },
 );
 
+const mintDownloadTool = mutation(
+  {
+    description:
+      "Mint a short-lived, single-use HTTPS download URL for a regular file on the PC (hidden dotfiles and system directories are blocked). The URL expires after ttlSeconds (default 60, max 300) and burns on the first GET.",
+    input: object({
+      path: string({
+        minLength: 1,
+        description: "Absolute or relative path to a regular file on the PC.",
+      }),
+      ttlSeconds: number({
+        description: "Optional expiry in seconds (clamped to 5-300, default 60).",
+      }).optional(),
+    }),
+    output: mintDownloadOutputSchema,
+  },
+  async (ctx: MCtx, input) => {
+    const response = await ctx.fetch(`${PC_BRIDGE_URL}/downloads`, {
+      method: "POST",
+      headers: jsonHeaders(ctx),
+      body: JSON.stringify(input),
+    });
+    const minted = await decodeJson(response, daemonDownloadSchema);
+    return {
+      url: `${PC_BRIDGE_URL}/dl/${minted.token}`,
+      path: minted.path,
+      filename: minted.filename,
+      mimeType: minted.mimeType,
+      bytes: minted.bytes,
+      expiresAt: minted.expiresAt,
+    };
+  },
+);
+
 const healthTool = query(
   {
     description: "Check whether the PC bridge daemon is reachable and healthy.",
@@ -300,11 +351,12 @@ export default defineApp(requirements, {
         job: jobTool,
         jobs: jobsTool,
         readMedia: readMediaTool,
+        mintDownload: mintDownloadTool,
         health: healthTool,
       },
       {
         title: "PC Shell",
-        description: "Minimal bash + job + media bridge to the user's PC.",
+        description: "Minimal bash + job + media + one-time download bridge to the user's PC.",
         instructions:
           "Read the packaged `pc` skill before running commands. Prefer batching multi-step work into short scripts and detaching long-running commands with background: true.",
       },
