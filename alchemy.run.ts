@@ -1,6 +1,7 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
 import { adopt } from "alchemy/AdoptPolicy";
+import * as Output from "alchemy/Output";
 import { Stack } from "alchemy/Stack";
 import * as Effect from "effect/Effect";
 
@@ -40,7 +41,7 @@ export default Alchemy.Stack(
       zoneId: zone.zoneId,
       name: host,
       type: "CNAME",
-      content: `${tunnel.tunnelId}.cfargotunnel.com`,
+      content: Output.interpolate`${tunnel.tunnelId}.cfargotunnel.com`,
       proxied: true,
     }).pipe(adopt(true));
 
