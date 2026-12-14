@@ -1,0 +1,13 @@
+{
+  "name": "@erick.executor.community/pc-bridge",
+  "version": "0.1.0",
+  "description": "Minimal shell and media bridge to a local PC over Cloudflare Tunnel and Access",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "apps": "0.0.1-beta.153"
+  }
+}

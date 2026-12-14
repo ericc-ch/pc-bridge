@@ -1,0 +1,29 @@
+{
+  "name": "pc-bridge",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:daemon": "bun run --cwd packages/daemon dev",
+    "start:daemon": "bun run --cwd packages/daemon start",
+    "typecheck:daemon": "bun run --cwd packages/daemon typecheck",
+    "typecheck:executor": "bun run --cwd apps/executor typecheck",
+    "typecheck:infra": "tsc --noEmit -p tsconfig.infra.json",
+    "typecheck": "bun run typecheck:daemon && bun run typecheck:executor && bun run typecheck:infra",
+    "infra:plan": "alchemy plan --stage prod",
+    "infra:deploy": "alchemy deploy --stage prod",
+    "infra:destroy": "alchemy destroy --stage prod"
+  },
+  "devDependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.84",
+    "@effect/language-service": "^0.87.5",
+    "@types/bun": "latest",
+    "@types/node": "^26.6.12",
+    "alchemy": "2.0.0-beta.84",
+    "effect": "^4.2.1",
+    "typescript": "7.1.0-beta"
+  }
+}

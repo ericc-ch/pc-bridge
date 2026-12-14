@@ -1,0 +1,116 @@
+import * as Schema from "effect/Schema";
+
+export const JobId = Schema.String.pipe(
+  Schema.check(Schema.isMinLength(1)),
+  Schema.brand("JobId"),
+);
+export type JobId = typeof JobId.Type;
+
+export const KillSignal = Schema.Literals(["SIGTERM", "SIGKILL", "SIGINT"]);
+export type KillSignal = typeof KillSignal.Type;
+
+export const ExecRequest = Schema.Struct({
+  command: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
+  cwd: Schema.optional(Schema.String.pipe(Schema.check(Schema.isMinLength(1)))),
+  waitMs: Schema.optional(
+    Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0))),
+  ),
+  background: Schema.optional(Schema.Boolean),
+});
+export type ExecRequest = typeof ExecRequest.Type;
+
+export const JobSnapshot = Schema.Struct({
+  jobId: JobId,
+  pid: Schema.Int,
+  command: Schema.String,
+  cwd: Schema.String,
+  status: Schema.Literals(["running", "exited"]),
+  exitCode: Schema.optional(Schema.Int),
+  signal: Schema.optional(Schema.String),
+  output: Schema.String,
+  truncated: Schema.Boolean,
+  logPath: Schema.String,
+  startedAt: Schema.Int,
+  durationMs: Schema.Int,
+});
+export type JobSnapshot = typeof JobSnapshot.Type;
+
+export const JobActionRequest = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("status"),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("tail"),
+    maxBytes: Schema.optional(
+      Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0))),
+    ),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("stdin"),
+    input: Schema.String,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("kill"),
+    signal: Schema.optional(KillSignal),
+  }),
+]);
+export type JobActionRequest = typeof JobActionRequest.Type;
+
+export const JobListResponse = Schema.Struct({
+  jobs: Schema.Array(JobSnapshot),
+});
+export type JobListResponse = typeof JobListResponse.Type;
+
+export const ReadMediaRequest = Schema.Struct({
+  path: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
+});
+export type ReadMediaRequest = typeof ReadMediaRequest.Type;
+
+export const ReadMediaResponse = Schema.Struct({
+  path: Schema.String,
+  mimeType: Schema.String,
+  bytes: Schema.Int,
+  data: Schema.String,
+});
+export type ReadMediaResponse = typeof ReadMediaResponse.Type;
+
+export const HealthResponse = Schema.Struct({
+  ok: Schema.Literal(true),
+  uptimeMs: Schema.Int,
+  activeJobs: Schema.Int,
+});
+export type HealthResponse = typeof HealthResponse.Type;
+
+export class JobNotFound extends Schema.TaggedError<JobNotFound>()(
+  "JobNotFound",
+  {
+    jobId: Schema.String,
+  },
+  { httpApiStatus: 404 },
+) {}
+
+export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()(
+  "InvalidRequest",
+  {
+    message: Schema.String,
+  },
+  { httpApiStatus: 400 },
+) {}
+
+export class MediaTooLarge extends Schema.TaggedError<MediaTooLarge>()(
+  "MediaTooLarge",
+  {
+    path: Schema.String,
+    bytes: Schema.Int,
+    maxBytes: Schema.Int,
+  },
+  { httpApiStatus: 413 },
+) {}
+
+export class ExecutionFailed extends Schema.TaggedError<ExecutionFailed>()(
+  "ExecutionFailed",
+  {
+    message: Schema.String,
+  },
+  { httpApiStatus: 500 },
+) {}
