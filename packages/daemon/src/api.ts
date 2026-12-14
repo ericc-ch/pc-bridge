@@ -4,7 +4,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import * as Layer from "effect/Layer";
-import { BearerAuth } from "./auth.ts";
+import { AccessAuth } from "./auth.ts";
 import { JobManager } from "./jobs.ts";
 import { MediaReader } from "./media.ts";
 import {
@@ -47,7 +47,7 @@ const ShellGroup = HttpApiGroup.make("shell")
       error: [InvalidRequest, MediaTooLarge, ExecutionFailed],
     }),
   )
-  .middleware(BearerAuth);
+  .middleware(AccessAuth);
 
 export const PcBridgeApi = HttpApi.make("pc-bridge").add(ShellGroup);
 
@@ -94,5 +94,5 @@ const ShellGroupLive = HttpApiBuilder.group(
 
 export const ApiLive = HttpApiBuilder.layer(PcBridgeApi).pipe(
   Layer.provide(ShellGroupLive),
-  Layer.provide(BearerAuth.layer),
+  Layer.provide(AccessAuth.layer),
 );

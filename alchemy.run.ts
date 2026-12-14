@@ -7,6 +7,8 @@ import * as Effect from "effect/Effect";
 
 const ZONE = "ericc.ch";
 const DAEMON_ORIGIN = "http://127.0.0.1:4891";
+const OWNER_EMAIL = "erickchristian48@gmail.com";
+const EXECUTOR_OAUTH_CALLBACK = "https://executor.sh/api/oauth/callback";
 
 export default Alchemy.Stack(
   "pc-bridge",
@@ -45,24 +47,28 @@ export default Alchemy.Stack(
       proxied: true,
     }).pipe(adopt(true));
 
-    const serviceToken = yield* Cloudflare.Access.ServiceToken(
-      "ExecutorToken",
-      {
-        name: `pc-bridge-${stack.stage}-executor`,
-      },
-    );
-
-    const policy = yield* Cloudflare.Access.Policy("AllowExecutor", {
-      name: `pc-bridge-${stack.stage}-allow-executor`,
-      decision: "non_identity",
-      include: [{ serviceToken: serviceToken.serviceTokenId }],
+    const allowOwner = yield* Cloudflare.Access.Policy("AllowOwner", {
+      name: `pc-bridge-${stack.stage}-allow-owner`,
+      decision: "allow",
+      include: [{ email: OWNER_EMAIL }],
     });
 
     const application = yield* Cloudflare.Access.Application("App", {
       type: "self_hosted",
       name: `pc-bridge-${stack.stage}`,
       domain: host,
-      policies: [policy],
+      oauthConfiguration: {
+        enabled: true,
+        grant: {
+          sessionDuration: "720h",
+          accessTokenLifetime: "1h",
+        },
+        dynamicClientRegistration: {
+          enabled: true,
+          allowedUris: [EXECUTOR_OAUTH_CALLBACK],
+        },
+      },
+      policies: [allowOwner],
     });
 
     return {
@@ -70,8 +76,8 @@ export default Alchemy.Stack(
       tunnelId: tunnel.tunnelId,
       tunnelToken: tunnel.token,
       accessApplicationId: application.applicationId,
-      cfAccessClientId: serviceToken.clientId,
-      cfAccessClientSecret: serviceToken.clientSecret,
+      accessAud: application.aud,
+      ownerEmail: OWNER_EMAIL,
     };
   }),
 );

@@ -1,5 +1,6 @@
 import {
   array,
+  bearer,
   boolean,
   decodeJson,
   defineApp,
@@ -7,43 +8,38 @@ import {
   literal,
   mutation,
   number,
+  oauth2,
   object,
-  plain,
   query,
   router,
-  secrets,
   string,
 } from "apps";
 import type { Infer, MutationContext, QueryContext } from "apps";
 import { approveShellExec } from "./approval.js";
 
+const PC_BRIDGE_URL = "https://pc.ericc.ch";
+
+const healthSchema = object({
+  ok: literal(true),
+  uptimeMs: number(),
+  activeJobs: number(),
+});
+
 const pcBridge = defineProvider({
   name: "PC Bridge",
-  hosts: ["*.ericc.ch"],
+  hosts: ["pc.ericc.ch"],
   auth: {
-    credentials: secrets({
-      label: "PC Bridge tunnel & daemon credentials",
-      fields: object({
-        baseUrl: plain(
-          string({
-            minLength: 1,
-            description: "Tunnel origin URL, e.g. https://pc.ericc.ch",
-          }),
-        ),
-        daemonToken: string({
-          minLength: 1,
-          description: "Bearer token checked by the local PC daemon",
-        }),
-        cfAccessClientId: string({
-          minLength: 1,
-          description: "Cloudflare Access Service Token Client ID",
-        }),
-        cfAccessClientSecret: string({
-          minLength: 1,
-          description: "Cloudflare Access Service Token Client Secret",
-        }),
-      }),
+    oauth: oauth2({
+      discover: PC_BRIDGE_URL,
+      request: ({ access_token }) => bearer(access_token),
     }),
+  },
+  async health({ account, fetch, signal }) {
+    const response = await fetch(`${PC_BRIDGE_URL}/health`, {
+      signal,
+      headers: account.headers(),
+    });
+    await decodeJson(response, healthSchema);
   },
 });
 
@@ -77,12 +73,6 @@ const jobListSchema = object({
   jobs: array(jobSnapshotSchema),
 });
 
-const healthSchema = object({
-  ok: literal(true),
-  uptimeMs: number(),
-  activeJobs: number(),
-});
-
 const daemonMediaSchema = object({
   path: string(),
   mimeType: string(),
@@ -107,20 +97,11 @@ const readMediaOutputSchema = object({
 
 type ReadMediaOutput = Infer<typeof readMediaOutputSchema>;
 
-function daemonHeaders(
-  fields: QCtx["user"]["accounts"]["pcBridge"]["fields"],
-): Record<string, string> {
+function jsonHeaders(ctx: QCtx | MCtx): Record<string, string> {
   return {
-    Authorization: `Bearer ${fields.daemonToken}`,
-    "CF-Access-Client-Id": fields.cfAccessClientId,
-    "CF-Access-Client-Secret": fields.cfAccessClientSecret,
+    ...ctx.user.accounts.pcBridge.headers(),
     "Content-Type": "application/json",
   };
-}
-
-function daemonUrl(baseUrl: string, path: string): string {
-  const trimmed = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
-  return `${trimmed}${path}`;
 }
 
 const execTool = mutation(
@@ -148,10 +129,9 @@ const execTool = mutation(
     approval: approveShellExec,
   },
   async (ctx: MCtx, input) => {
-    const { fields } = ctx.user.accounts.pcBridge;
-    const response = await ctx.fetch(daemonUrl(fields.baseUrl, "/exec"), {
+    const response = await ctx.fetch(`${PC_BRIDGE_URL}/exec`, {
       method: "POST",
-      headers: daemonHeaders(fields),
+      headers: jsonHeaders(ctx),
       body: JSON.stringify(input),
     });
     return decodeJson(response, jobSnapshotSchema);
@@ -180,7 +160,6 @@ const jobTool = mutation(
     output: jobSnapshotSchema,
   },
   async (ctx: MCtx, input) => {
-    const { fields } = ctx.user.accounts.pcBridge;
     const payload =
       input.action === "tail"
         ? { action: "tail", ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}) }
@@ -191,10 +170,10 @@ const jobTool = mutation(
             : { action: "status" };
 
     const response = await ctx.fetch(
-      daemonUrl(fields.baseUrl, `/jobs/${encodeURIComponent(input.jobId)}`),
+      `${PC_BRIDGE_URL}/jobs/${encodeURIComponent(input.jobId)}`,
       {
         method: "POST",
-        headers: daemonHeaders(fields),
+        headers: jsonHeaders(ctx),
         body: JSON.stringify(payload),
       },
     );
@@ -209,10 +188,9 @@ const jobsTool = query(
     output: jobListSchema,
   },
   async (ctx: QCtx) => {
-    const { fields } = ctx.user.accounts.pcBridge;
-    const response = await ctx.fetch(daemonUrl(fields.baseUrl, "/jobs"), {
+    const response = await ctx.fetch(`${PC_BRIDGE_URL}/jobs`, {
       method: "GET",
-      headers: daemonHeaders(fields),
+      headers: ctx.user.accounts.pcBridge.headers(),
     });
     return decodeJson(response, jobListSchema);
   },
@@ -231,10 +209,9 @@ const readMediaTool = query(
     output: readMediaOutputSchema,
   },
   async (ctx: QCtx, { path }): Promise<ReadMediaOutput> => {
-    const { fields } = ctx.user.accounts.pcBridge;
-    const response = await ctx.fetch(daemonUrl(fields.baseUrl, "/media"), {
+    const response = await ctx.fetch(`${PC_BRIDGE_URL}/media`, {
       method: "POST",
-      headers: daemonHeaders(fields),
+      headers: jsonHeaders(ctx),
       body: JSON.stringify({ path }),
     });
     const media = await decodeJson(response, daemonMediaSchema);
@@ -268,10 +245,9 @@ const healthTool = query(
     output: healthSchema,
   },
   async (ctx: QCtx) => {
-    const { fields } = ctx.user.accounts.pcBridge;
-    const response = await ctx.fetch(daemonUrl(fields.baseUrl, "/health"), {
+    const response = await ctx.fetch(`${PC_BRIDGE_URL}/health`, {
       method: "GET",
-      headers: daemonHeaders(fields),
+      headers: ctx.user.accounts.pcBridge.headers(),
     });
     return decodeJson(response, healthSchema);
   },

@@ -1,32 +1,30 @@
-import { timingSafeEqual } from "node:crypto";
+import * as Signature from "effect/crypto/Signature";
 import * as Effect from "effect/Effect";
 import * as HttpApiError from "effect/http-api/HttpApiError";
 import * as HttpApiMiddleware from "effect/http-api/HttpApiMiddleware";
 import * as HttpApiSecurity from "effect/http-api/HttpApiSecurity";
+import * as Jwks from "effect/jose/Jwks";
+import * as Jwt from "effect/jose/Jwt";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import { DaemonConfig } from "./config.ts";
 
-const textEncoder = new TextEncoder();
+const MAX_JWT_LENGTH = 16_384;
 
-function constantTimeEquals(
-  provided: Redacted.Redacted<string>,
-  expected: Redacted.Redacted<string>,
-): boolean {
-  const providedBytes = textEncoder.encode(Redacted.value(provided));
-  const expectedBytes = textEncoder.encode(Redacted.value(expected));
-  if (providedBytes.byteLength !== expectedBytes.byteLength) {
-    return false;
-  }
-  return timingSafeEqual(providedBytes, expectedBytes);
-}
+const AccessClaims = Schema.Struct({
+  email: Schema.String,
+});
 
-export class BearerAuth extends HttpApiMiddleware.Service<BearerAuth>()(
-  "@pc-bridge/daemon/BearerAuth",
+export class AccessAuth extends HttpApiMiddleware.Service<AccessAuth>()(
+  "@pc-bridge/daemon/AccessAuth",
   {
     error: HttpApiError.Unauthorized,
     security: {
-      bearer: HttpApiSecurity.bearer,
+      cfAccessJwt: HttpApiSecurity.apiKey({
+        in: "header",
+        key: "Cf-Access-Jwt-Assertion",
+      }),
     },
   },
 ) {
@@ -34,12 +32,36 @@ export class BearerAuth extends HttpApiMiddleware.Service<BearerAuth>()(
     this,
     Effect.gen(function* () {
       const config = yield* DaemonConfig;
+      const jwks = yield* Jwks.Jwks;
+      const signature = yield* Signature.Signature;
+      const expectedEmail = config.cfAccessEmail.toLowerCase();
+
       return {
-        bearer: (httpEffect, { credential }) =>
+        cfAccessJwt: (httpEffect, { credential }) =>
           Effect.gen(function* () {
-            if (!constantTimeEquals(credential, config.token)) {
+            if (Redacted.value(credential).length > MAX_JWT_LENGTH) {
               return yield* new HttpApiError.Unauthorized();
             }
+
+            const verified = yield* Jwt.verifyWithKeySet(
+              AccessClaims,
+              credential,
+              {
+                algorithms: ["RS256"],
+                issuer: config.cfAccessIssuer,
+                audience: config.cfAccessAud,
+                requiredClaims: ["exp"],
+              },
+            ).pipe(
+              Effect.provideService(Jwks.Jwks, jwks),
+              Effect.provideService(Signature.Signature, signature),
+              Effect.mapError(() => new HttpApiError.Unauthorized()),
+            );
+
+            if (verified.claims.email.toLowerCase() !== expectedEmail) {
+              return yield* new HttpApiError.Unauthorized();
+            }
+
             return yield* httpEffect;
           }),
       };

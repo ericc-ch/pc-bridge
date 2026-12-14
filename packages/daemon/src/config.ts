@@ -2,12 +2,13 @@ import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type * as Redacted from "effect/Redacted";
 
 export interface DaemonConfigShape {
   readonly host: string;
   readonly port: number;
-  readonly token: Redacted.Redacted<string>;
+  readonly cfAccessIssuer: string;
+  readonly cfAccessAud: string;
+  readonly cfAccessEmail: string;
   readonly logDir: string;
   readonly defaultWaitMs: number;
   readonly maxOutputBytes: number;
@@ -17,7 +18,9 @@ export interface DaemonConfigShape {
 const daemonConfig = Config.all({
   host: Config.String("PC_BRIDGE_HOST").pipe(Config.withDefault("127.0.0.1")),
   port: Config.Port("PC_BRIDGE_PORT").pipe(Config.withDefault(4891)),
-  token: Config.Redacted("PC_BRIDGE_TOKEN"),
+  cfAccessIssuer: Config.String("CF_ACCESS_ISSUER"),
+  cfAccessAud: Config.String("CF_ACCESS_AUD"),
+  cfAccessEmail: Config.String("CF_ACCESS_EMAIL"),
   logDir: Config.String("PC_BRIDGE_LOG_DIR").pipe(
     Config.withDefault("/tmp/pc-bridge"),
   ),
